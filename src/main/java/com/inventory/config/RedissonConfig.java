@@ -6,6 +6,7 @@ import org.redisson.config.Config;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 
 /**
  * Redisson 분산 락 클라이언트 설정
@@ -24,6 +25,7 @@ import org.springframework.context.annotation.Configuration;
  * → 실무에서는 Redisson 사용이 압도적으로 많음 (안전성, 편의성)
  */
 @Configuration
+@Profile("!dev")
 public class RedissonConfig {
 
     @Value("${spring.data.redis.host}")
