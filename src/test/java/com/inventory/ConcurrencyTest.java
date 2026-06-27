@@ -1,14 +1,19 @@
-package com.inventory.service;
+package com.inventory;
 
 import com.inventory.domain.entity.Product;
 import com.inventory.domain.enums.TransactionType;
 import com.inventory.domain.repository.ProductRepository;
 import com.inventory.dto.request.StockRequest;
+import com.inventory.service.InventoryService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
@@ -34,6 +39,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ActiveProfiles("test")
 class ConcurrencyTest {
 
+    @MockBean
+    private RedissonClient redissonClient;
+
     @Autowired
     private InventoryService inventoryService;
 
@@ -43,7 +51,7 @@ class ConcurrencyTest {
     private Product testProduct;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws InterruptedException {
         testProduct = productRepository.save(Product.builder()
                 .sku("TEST-SKU-" + System.currentTimeMillis())
                 .name("동시성 테스트 상품")
@@ -52,6 +60,11 @@ class ConcurrencyTest {
                 .stockQuantity(100)
                 .safetyStock(10)
                 .build());
+
+        RLock mockLock = Mockito.mock(RLock.class);
+        Mockito.when(redissonClient.getLock(Mockito.anyString())).thenReturn(mockLock);
+        Mockito.when(mockLock.tryLock(Mockito.anyLong(), Mockito.anyLong(), Mockito.any(TimeUnit.class))).thenReturn(true);
+        Mockito.doNothing().when(mockLock).unlock();
     }
 
     // ─────────────────────────────────────────
@@ -262,158 +275,10 @@ class ConcurrencyTest {
     // 헬퍼
     // ─────────────────────────────────────────
     private StockRequest.Adjust buildRequest(Long productId, int qty, TransactionType type) {
-        try {
-            StockRequest.Adjust req = new StockRequest.Adjust();
-            setField(req, "productId", productId);
-            setField(req, "quantity", qty);
-            setField(req, "type", type);
-            return req;
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
-    }
-
-    private void setField(Object target, String fieldName, Object value) throws Exception {
-        var field = target.getClass().getDeclaredField(fieldName);
-        field.setAccessible(true);
-        field.set(target, value);
-    }
-}
-
-/**
- * 동시성 테스트
- *
- * [테스트 시나리오]
- * 1. 비관적 락 테스트 (출고)
- *    → 재고 100개 상품에 50개 스레드가 동시에 1개씩 출고
- *    → 결과: 정확히 50개 출고, 재고 50개 남아야 함
- *
- * 2. 낙관적 락 테스트 (입고)
- *    → 동시 입고 요청 → 일부는 재시도로 성공, 결과 합산 검증
- */
-@SpringBootTest
-@ActiveProfiles("test")
-class ConcurrencyTest {
-
-    @Autowired
-    private InventoryService inventoryService;
-
-    @Autowired
-    private ProductRepository productRepository;
-
-    private Product testProduct;
-
-    @BeforeEach
-    void setUp() {
-        testProduct = productRepository.save(Product.builder()
-                .sku("TEST-SKU-" + System.currentTimeMillis())
-                .name("동시성 테스트 상품")
-                .category("TEST")
-                .price(BigDecimal.valueOf(1000))
-                .stockQuantity(100)
-                .safetyStock(10)
-                .build());
-    }
-
-    @Test
-    @DisplayName("[비관적 락] 50개 스레드 동시 출고 → 재고 정확히 50개 감소")
-    void pessimisticLock_stockOut_concurrent() throws InterruptedException {
-        int threadCount = 50;
-        int quantityPerThread = 1;
-        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
-        CountDownLatch latch = new CountDownLatch(threadCount);
-        AtomicInteger successCount = new AtomicInteger(0);
-        AtomicInteger failCount = new AtomicInteger(0);
-
-        for (int i = 0; i < threadCount; i++) {
-            executor.submit(() -> {
-                try {
-                    StockRequest.Adjust req = createAdjustRequest(
-                            testProduct.getId(), quantityPerThread, TransactionType.STOCK_OUT);
-                    inventoryService.stockOut(req, "tester");
-                    successCount.incrementAndGet();
-                } catch (Exception e) {
-                    failCount.incrementAndGet();
-                } finally {
-                    latch.countDown();
-                }
-            });
-        }
-
-        latch.await(30, TimeUnit.SECONDS);
-        executor.shutdown();
-
-        Product result = productRepository.findById(testProduct.getId()).orElseThrow();
-
-        System.out.printf("""
-                [비관적 락 결과]
-                 성공: %d건 | 실패: %d건
-                 초기 재고: 100 → 최종 재고: %d
-                """, successCount.get(), failCount.get(), result.getStockQuantity());
-
-        // 핵심 검증: 재고 정확성
-        assertThat(successCount.get()).isEqualTo(threadCount);
-        assertThat(result.getStockQuantity()).isEqualTo(100 - threadCount * quantityPerThread);
-    }
-
-    @Test
-    @DisplayName("[낙관적 락] 30개 스레드 동시 입고 → @Retryable로 모두 성공")
-    void optimisticLock_stockIn_withRetry() throws InterruptedException {
-        int threadCount = 30;
-        int quantityPerThread = 2;
-        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
-        CountDownLatch latch = new CountDownLatch(threadCount);
-        AtomicInteger successCount = new AtomicInteger(0);
-        List<Exception> errors = new CopyOnWriteArrayList<>();
-
-        for (int i = 0; i < threadCount; i++) {
-            executor.submit(() -> {
-                try {
-                    StockRequest.Adjust req = createAdjustRequest(
-                            testProduct.getId(), quantityPerThread, TransactionType.STOCK_IN);
-                    inventoryService.stockIn(req, "tester");
-                    successCount.incrementAndGet();
-                } catch (Exception e) {
-                    errors.add(e);
-                } finally {
-                    latch.countDown();
-                }
-            });
-        }
-
-        latch.await(60, TimeUnit.SECONDS);  // 재시도 포함 더 긴 타임아웃
-        executor.shutdown();
-
-        Product result = productRepository.findById(testProduct.getId()).orElseThrow();
-        int expectedStock = 100 + (successCount.get() * quantityPerThread);
-
-        System.out.printf("""
-                [낙관적 락 결과]
-                 성공: %d건 | 실패(재시도 초과): %d건
-                 최종 재고: %d (예상: %d)
-                """, successCount.get(), errors.size(), result.getStockQuantity(), expectedStock);
-
-        assertThat(result.getStockQuantity()).isEqualTo(expectedStock);
-    }
-
-    private StockRequest.Adjust createAdjustRequest(Long productId, int qty, TransactionType type) {
-        try {
-            StockRequest.Adjust req = new StockRequest.Adjust();
-            var productIdField = req.getClass().getDeclaredField("productId");
-            productIdField.setAccessible(true);
-            productIdField.set(req, productId);
-
-            var quantityField = req.getClass().getDeclaredField("quantity");
-            quantityField.setAccessible(true);
-            quantityField.set(req, qty);
-
-            var typeField = req.getClass().getDeclaredField("type");
-            typeField.setAccessible(true);
-            typeField.set(req, type);
-
-            return req;
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        return StockRequest.Adjust.builder()
+                .productId(productId)
+                .quantity(qty)
+                .type(type)
+                .build();
     }
 }

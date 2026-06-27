@@ -8,8 +8,12 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.batch.core.*;
 import org.springframework.batch.core.annotation.*;
+import org.springframework.batch.core.scope.context.ChunkContext;
 import org.springframework.batch.item.Chunk;
+import org.springframework.retry.RetryListener;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 배치 처리 이벤트 리스너 모음
@@ -153,6 +157,7 @@ public class BatchItemListeners {
          * → 이 청크의 데이터는 처리되지 않았음을 추적
          */
         @Override
+        @Transactional(propagation = Propagation.REQUIRES_NEW)
         public void afterChunkError(ChunkContext context) {
             StepExecution stepExecution = context.getStepContext().getStepExecution();
             Exception lastException = (Exception) context.getAttribute(ChunkListener.ROLLBACK_EXCEPTION_KEY);
@@ -186,12 +191,22 @@ public class BatchItemListeners {
 
         private final ChunkErrorLogRepository chunkErrorLogRepository;
 
+        private StepExecution stepExecution;
+
+        @BeforeStep
+        public void saveStepExecution(StepExecution stepExecution) {
+            this.stepExecution = stepExecution;
+        }
+
+        private Long currentJobExecutionId() {
+            return stepExecution != null ? stepExecution.getJobExecutionId() : null;
+        }
+
         /** Reader 단계 스킵 */
         @Override
         public void onSkipInRead(Throwable t) {
             log.warn("[Skip - Read] 오류: {}", t.getMessage());
-            // Reader 단계에서는 아이템 특정이 어려워 예외 정보만 기록
-            saveSkipLog(null, null, null, t, ChunkErrorLog.ErrorHandling.SKIPPED);
+            saveSkipLog(currentJobExecutionId(), null, null, t, ChunkErrorLog.ErrorHandling.SKIPPED);
         }
 
         /** Processor 단계 스킵 */
@@ -201,14 +216,14 @@ public class BatchItemListeners {
                     item.getSku(), item.getQuantity(), t.getMessage());
             String rawData = String.format("sku=%s,type=%s,qty=%s,reason=%s",
                     item.getSku(), item.getTransactionType(), item.getQuantity(), item.getReason());
-            saveSkipLog(null, item.getSku(), rawData, t, ChunkErrorLog.ErrorHandling.SKIPPED);
+            saveSkipLog(currentJobExecutionId(), item.getSku(), rawData, t, ChunkErrorLog.ErrorHandling.SKIPPED);
         }
 
         /** Writer 단계 스킵 */
         @Override
         public void onSkipInWrite(Object item, Throwable t) {
             log.warn("[Skip - Write] item={}, 오류={}", item, t.getMessage());
-            saveSkipLog(null, null, item.toString(), t, ChunkErrorLog.ErrorHandling.SKIPPED);
+            saveSkipLog(currentJobExecutionId(), null, item.toString(), t, ChunkErrorLog.ErrorHandling.SKIPPED);
         }
 
         private void saveSkipLog(Long executionId, String sku, String rawData,

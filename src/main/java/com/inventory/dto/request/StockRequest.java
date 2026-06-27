@@ -3,6 +3,7 @@ package com.inventory.dto.request;
 import com.inventory.domain.enums.TransactionType;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -22,6 +23,14 @@ public class StockRequest {
         private TransactionType type;
 
         private String reason;
+
+        @Builder
+        public Adjust(Long productId, Integer quantity, TransactionType type, String reason) {
+            this.productId = productId;
+            this.quantity = quantity;
+            this.type = type;
+            this.reason = reason;
+        }
     }
 
     @Getter

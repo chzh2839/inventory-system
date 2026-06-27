@@ -8,11 +8,13 @@ import com.inventory.service.batch.BatchJobService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.redisson.api.RedissonClient;
 import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.JobExecution;
 import org.springframework.batch.core.explore.JobExplorer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.io.FileWriter;
@@ -35,6 +37,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest
 @ActiveProfiles("test")
 class BatchErrorHandlingTest {
+
+    @MockBean
+    @SuppressWarnings("unused")
+    private RedissonClient redissonClient;
 
     @Autowired BatchJobService batchJobService;
     @Autowired ProductRepository productRepository;

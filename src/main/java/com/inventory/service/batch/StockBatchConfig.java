@@ -28,8 +28,11 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
+import org.springframework.retry.RetryListener;
 import org.springframework.retry.backoff.ExponentialBackOffPolicy;
 import org.springframework.transaction.PlatformTransactionManager;
+
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 
 import javax.sql.DataSource;
 import java.util.List;
@@ -249,8 +252,18 @@ public class StockBatchConfig {
                 .dataSource(dataSource)
                 .sql("INSERT INTO stock_transactions " +
                      "(product_id, transaction_type, quantity, stock_before, stock_after, reason, processed_by, created_at) " +
-                     "VALUES (:product.id, :transactionType, :quantity, :stockBefore, :stockAfter, :reason, :processedBy, NOW())")
-                .beanMapped()
+                     "VALUES (:productId, :transactionType, :quantity, :stockBefore, :stockAfter, :reason, :processedBy, NOW())")
+                .itemSqlParameterSourceProvider(item -> {
+                    MapSqlParameterSource params = new MapSqlParameterSource();
+                    params.addValue("productId", item.getProduct().getId());
+                    params.addValue("transactionType", item.getTransactionType().name());
+                    params.addValue("quantity", item.getQuantity());
+                    params.addValue("stockBefore", item.getStockBefore());
+                    params.addValue("stockAfter", item.getStockAfter());
+                    params.addValue("reason", item.getReason());
+                    params.addValue("processedBy", item.getProcessedBy());
+                    return params;
+                })
                 .build();
     }
 
