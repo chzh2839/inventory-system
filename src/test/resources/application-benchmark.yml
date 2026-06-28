@@ -1,0 +1,41 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:benchmark_db;MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+    hikari:
+      maximum-pool-size: 30
+      connection-timeout: 60000
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+  h2:
+    console:
+      enabled: false
+  batch:
+    jdbc:
+      initialize-schema: always
+
+# Redis: application.yml 기본값(localhost:6379) 그대로 사용
+# @Profile("!dev") → RedissonConfig 자동 활성화됨
+
+inventory:
+  lock:
+    distributed:
+      wait-time: 60000
+      lease-time: 10000
+
+logging:
+  level:
+    root: WARN
+    com.inventory: WARN
+    org.springframework: WARN
+    org.hibernate: WARN
+    org.redisson: WARN
+    com.zaxxer.hikari: WARN

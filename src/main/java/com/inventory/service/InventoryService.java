@@ -16,7 +16,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 재고 조정 서비스
@@ -48,6 +50,7 @@ public class InventoryService {
     private final ProductRepository productRepository;
     private final StockTransactionRepository transactionRepository;
     private final DistributedLockService distributedLockService;
+    private final PlatformTransactionManager transactionManager;
 
     // ─────────────────────────────────────────
     // [비관적 락] 출고 처리
@@ -201,36 +204,43 @@ public class InventoryService {
     /**
      * 직접 호출 방식 - 다중 상품 묶음 처리 (AOP 어노테이션으로는 복잡한 키 생성 불가한 경우)
      * 예: 장바구니 일괄 출고 시 상품별로 순차적 분산 락 획득
+     *
+     * [락-트랜잭션 순서]
+     * ❌ 이전: @Transactional(외부) → 락 획득 → 락 해제 → 커밋
+     *          → 락 해제 후 미커밋 상태에서 다음 스레드가 진입 → @Version 충돌
+     * ✅ 수정: 락 획득 → TransactionTemplate(내부) → 커밋 → 락 해제
+     *          → 커밋 완료 후 락 해제 → 다음 스레드가 최신 데이터 읽음
      */
-    @Transactional
     public StockTransactionResponse distributedStockOut(StockRequest.Adjust request, String processedBy) {
         log.info("[분산 락 직접] 출고 시작 - productId={}, qty={}",
                 request.getProductId(), request.getQuantity());
 
         String lockKey = distributedLockService.productLockKey("stock-out", request.getProductId());
 
-        return distributedLockService.executeWithLock(lockKey, () -> {
-            Product product = productRepository.findById(request.getProductId())
-                    .orElseThrow(() -> new ProductNotFoundException(request.getProductId()));
+        return distributedLockService.executeWithLock(lockKey, () ->
+            new TransactionTemplate(transactionManager).execute(status -> {
+                Product product = productRepository.findById(request.getProductId())
+                        .orElseThrow(() -> new ProductNotFoundException(request.getProductId()));
 
-            int stockBefore = product.getStockQuantity();
+                int stockBefore = product.getStockQuantity();
 
-            try {
-                product.decreaseStock(request.getQuantity());
-            } catch (IllegalStateException e) {
-                throw new InsufficientStockException(product.getSku(), stockBefore, request.getQuantity());
-            }
+                try {
+                    product.decreaseStock(request.getQuantity());
+                } catch (IllegalStateException e) {
+                    throw new InsufficientStockException(product.getSku(), stockBefore, request.getQuantity());
+                }
 
-            StockTransaction tx = buildTransaction(product, TransactionType.STOCK_OUT,
-                    request.getQuantity(), stockBefore, product.getStockQuantity(),
-                    request.getReason(), processedBy);
+                StockTransaction tx = buildTransaction(product, TransactionType.STOCK_OUT,
+                        request.getQuantity(), stockBefore, product.getStockQuantity(),
+                        request.getReason(), processedBy);
 
-            transactionRepository.save(tx);
+                transactionRepository.save(tx);
 
-            log.info("[분산 락 직접] 출고 완료 - SKU={}, {}→{}",
-                    product.getSku(), stockBefore, product.getStockQuantity());
-            return StockTransactionResponse.from(tx);
-        });
+                log.info("[분산 락 직접] 출고 완료 - SKU={}, {}→{}",
+                        product.getSku(), stockBefore, product.getStockQuantity());
+                return StockTransactionResponse.from(tx);
+            })
+        );
     }
 
     private StockTransaction buildTransaction(Product product, TransactionType type,
